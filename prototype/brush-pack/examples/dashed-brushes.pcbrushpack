@@ -1,0 +1,53 @@
+{
+  "format": "photocraft-brush-pack",
+  "version": 1,
+  "name": "Dashed Brushes",
+  "author": "PhotoCraft contributors",
+  "description": "Round dashed, dotted, and long-dash presets that draw dashed lines directly from a stroke.",
+  "brushes": [
+    {
+      "name": "Dashed Round",
+      "brush": {
+        "size": 24,
+        "hardness": 1.0,
+        "spacing": 0.05,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "dash": { "enabled": true, "length": 2.0, "gap": 1.0, "offset": 0.0 }
+      }
+    },
+    {
+      "name": "Fine Dashed",
+      "brush": {
+        "size": 8,
+        "hardness": 1.0,
+        "spacing": 0.05,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "dash": { "enabled": true, "length": 2.5, "gap": 1.25, "offset": 0.0 }
+      }
+    },
+    {
+      "name": "Round Dots",
+      "brush": {
+        "size": 12,
+        "hardness": 1.0,
+        "spacing": 0.05,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "dash": { "enabled": true, "length": 1.0, "gap": 1.0, "offset": 0.0 }
+      }
+    },
+    {
+      "name": "Long Dashes",
+      "brush": {
+        "size": 18,
+        "hardness": 1.0,
+        "spacing": 0.05,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "dash": { "enabled": true, "length": 3.5, "gap": 1.25, "offset": 0.0 }
+      }
+    }
+  ]
+}
