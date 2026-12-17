@@ -1,0 +1,53 @@
+{
+  "format": "photocraft-brush-pack",
+  "version": 1,
+  "name": "Toothed Lines",
+  "author": "PhotoCraft contributors",
+  "description": "Thin continuous lines with outlined triangular teeth, alternating sides or pointing to one side.",
+  "brushes": [
+    {
+      "name": "Alternating Toothed Line",
+      "brush": {
+        "size": 1.5,
+        "hardness": 1.0,
+        "spacing": 0.1,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "side": "alternate", "offset": 4.0 }
+      }
+    },
+    {
+      "name": "One-sided Toothed Line",
+      "brush": {
+        "size": 1.5,
+        "hardness": 1.0,
+        "spacing": 0.1,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "side": "right", "offset": 4.0 }
+      }
+    },
+    {
+      "name": "Alternating Filled Toothed Line",
+      "brush": {
+        "size": 1.5,
+        "hardness": 1.0,
+        "spacing": 0.1,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "filled": true, "side": "alternate", "offset": 4.0 }
+      }
+    },
+    {
+      "name": "One-sided Filled Toothed Line",
+      "brush": {
+        "size": 1.5,
+        "hardness": 1.0,
+        "spacing": 0.1,
+        "spacingEnabled": true,
+        "smoothing": { "enabled": false },
+        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "filled": true, "side": "right", "offset": 4.0 }
+      }
+    }
+  ]
+}
