@@ -1,0 +1,1834 @@
+diff --git a/ATTRIBUTION.md b/ATTRIBUTION.md
+index 8696aab57c2d2bc3e7b5c8113fe713bd06d3b1ec..ad749e02d4e8b8f106a52706973478d4cf1ad03f 100644
+--- a/ATTRIBUTION.md
++++ b/ATTRIBUTION.md
+@@ -75,6 +75,8 @@ The built-in ICC profiles and the generated LUT looks come from `craft-cms`
+ | `docs/images/cpu-pixel-alignment/*.png` | CPU canvas pixel alignment, before and after #8321 | PhotoCraft contributors | Original synthetic noise rendered with the offscreen `snapshot` example; see the adjacent README | MIT OR Apache-2.0, adjacent `LICENSE-MIT` and `LICENSE-APACHE` |
+ | `docs/images/clone-source/*.png` | Clone source opacity/flow, cross-document and source-edge previews, and offset readouts | PhotoCraft contributors | Original synthetic red shapes rendered offscreen with the `snapshot` example; adjacent capture scripts and README | MIT OR Apache-2.0 |
+ | `docs/images/multi-channel-editing/{curves,curves-choices,levels,drawing,mask-view-before,mask-view-after}.png` | Selected colour channel editing (synthetic gradient) | @hidoba | Original synthetic gradient rendered with the offscreen `snapshot` example; adjacent JSON scripts | MIT OR Apache-2.0, adjacent `LICENSE-MIT` and `LICENSE-APACHE` |
++| `docs/images/brush-packs-preview.png` | Dashed, alternating-toothed and one-sided-toothed brush pack samples | PhotoCraft contributors | Original synthetic strokes rendered with the paint crate from the bundled pack settings; not copied from the reference image | MIT OR Apache-2.0 |
++| `examples/brush-packs/dashed-brushes.pcbrushpack`, `toothed-lines.pcbrushpack` | Declarative brush enhancement pack examples | PhotoCraft contributors | Original preset data authored for the brush pack feature; computed tips only, no third-party artwork | MIT OR Apache-2.0 |
+ | `docs/images/multi-channel-editing/great-wave.jpg`, `rgb.png`, `cmyk.png`, `lab.png`, `gallery-channel-preview-{before,after}.png` | *The Great Wave off Kanagawa*, c. 1830–1832, and PhotoCraft channel-selection captures | Katsushika Hokusai (artwork); PhotoCraft contributors (UI) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Tsunami_by_hokusai_19th_century.jpg), Metropolitan Museum reproduction; adjacent JSON capture scripts | Public domain artwork (PD-Art), adjacent `LICENSE-PUBLIC-DOMAIN.txt`; UI/scripts MIT OR Apache-2.0 |
+ 
+ Artwork shown in the screenshots (all public domain, via Wikimedia Commons; details in
+diff --git a/crates/automation/src/workspace.rs b/crates/automation/src/workspace.rs
+index e537c917e8c64cf207561dab46f0198513163084..e35065bbe37002cc2d41da3fdb868934e0b0cfed 100644
+--- a/crates/automation/src/workspace.rs
++++ b/crates/automation/src/workspace.rs
+@@ -935,6 +935,7 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
+         | "actions.replace"
+         | "brush.presets.importAbr"
+         | "brush.presets.importImage"
++        | "brush.presets.importPack"
+         | "gradient.presets.importGrd"
+         | "shape.presets.importCsh"
+         | "plugin.install"
+diff --git a/crates/automation/src/workspace/tests.rs b/crates/automation/src/workspace/tests.rs
+index 19fc28e8cbbab60d34fb10e36226eef85e7d8330..bdbb5e8944fd9217f3ba25ea03a3f1ecb021ce3f 100644
+--- a/crates/automation/src/workspace/tests.rs
++++ b/crates/automation/src/workspace/tests.rs
+@@ -1221,6 +1221,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
+     for (id, params) in [
+         ("brush.presets.importAbr", serde_json::json!({"path": "/outside/set.abr"})),
+         ("brush.presets.importImage", serde_json::json!({"path": "/outside/tip.png"})),
++        ("brush.presets.importPack", serde_json::json!({"path": "/outside/set.pcbrushpack"})),
+         ("gradient.presets.importGrd", serde_json::json!({"path": "/outside/set.grd"})),
+         ("plugin.install", serde_json::json!({"path": "/outside/plugin.wasm"})),
+         ("plugin.reload", serde_json::json!({"path": "/outside/plugins"})),
+@@ -1250,6 +1251,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
+     for (id, params) in [
+         ("brush.presets.importAbr", serde_json::json!({"data": "QUJD"})),
+         ("brush.presets.importImage", serde_json::json!({"data": "QUJD"})),
++        ("brush.presets.importPack", serde_json::json!({"data": "QUJD"})),
+         ("gradient.presets.importGrd", serde_json::json!({"data": "QUJD"})),
+         ("plugin.install", serde_json::json!({"data": "QUJD"})),
+         ("swatches.import", serde_json::json!({"data": "QUJD"})),
+@@ -1664,6 +1666,7 @@ fn whole_preferences_update_cannot_enable_automation_script_events() {
+ 
+     for (id, params) in [
+         ("brush.presets.importAbr", serde_json::json!({"path": "/outside/set.abr"})),
++        ("brush.presets.importPack", serde_json::json!({"path": "/outside/set.pcbrushpack"})),
+         ("gradient.presets.importGrd", serde_json::json!({"path": "/outside/set.grd"})),
+         ("plugin.install", serde_json::json!({"path": "/outside/plugin.wasm"})),
+         ("plugin.reload", serde_json::json!({"path": "/outside/plugins"})),
+diff --git a/crates/engine-core/src/brush_defs.rs b/crates/engine-core/src/brush_defs.rs
+index e7e793e5c4217119841444b156c40a21a3d1a718..e9b0dbda0657027139041585988c6747f8c57573 100644
+--- a/crates/engine-core/src/brush_defs.rs
++++ b/crates/engine-core/src/brush_defs.rs
+@@ -31,6 +31,35 @@ pub fn validate_brush(brush: &BrushSettings, cmd: &str) -> Result<()> {
+     if brush.dual_brush.enabled && !in_range(ds) {
+         return Err(bad(cmd, format!("dual brush scatter amount {ds:?} is out of range: it must be between 0 and {scatter_max} (1000 %)")));
+     }
++    if brush.dash.enabled {
++        let max = photocraft_paint::MAX_DASH_FACTOR;
++        let d = brush.dash;
++        if !d.length.is_finite() || !(1.0..=max).contains(&d.length) {
++            return Err(bad(cmd, format!("dash length must be finite and between 1 and {max} tip diameters")));
++        }
++        if !d.gap.is_finite() || !(0.0..=max).contains(&d.gap) {
++            return Err(bad(cmd, format!("dash gap must be finite and between 0 and {max} tip diameters")));
++        }
++        if !d.offset.is_finite() || d.offset.abs() > max {
++            return Err(bad(cmd, format!("dash offset must be finite and within +/-{max} tip diameters")));
++        }
++    }
++    if brush.teeth.enabled {
++        let max = photocraft_paint::MAX_TEETH_FACTOR;
++        let t = brush.teeth;
++        if !t.width.is_finite() || !(0.25..=32.0).contains(&t.width) {
++            return Err(bad(cmd, "tooth width must be finite and between 0.25 and 32 tip diameters"));
++        }
++        if !t.height.is_finite() || !(0.25..=32.0).contains(&t.height) {
++            return Err(bad(cmd, "tooth height must be finite and between 0.25 and 32 tip diameters"));
++        }
++        if !t.interval.is_finite() || !(t.width..=max).contains(&t.interval) {
++            return Err(bad(cmd, format!("tooth interval must be finite, at least the tooth width and at most {max} tip diameters")));
++        }
++        if !t.offset.is_finite() || t.offset.abs() > max {
++            return Err(bad(cmd, format!("tooth offset must be finite and within +/-{max} tip diameters")));
++        }
++    }
+     Ok(())
+ }
+ 
+diff --git a/crates/engine-core/src/cmd/preset_import_cmds.rs b/crates/engine-core/src/cmd/preset_import_cmds.rs
+index 2aec2bbe51fc40a4519da7c698049401896410f7..2f283a7268df8fb32821454f100d5d4665ec85c2 100644
+--- a/crates/engine-core/src/cmd/preset_import_cmds.rs
++++ b/crates/engine-core/src/cmd/preset_import_cmds.rs
+@@ -329,6 +329,126 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
+     Ok(json!({ "name": name, "width": tw, "height": th }))
+ }
+ 
++/// Largest accepted brush enhancement pack (JSON, optional embedded sampled tips included).
++pub const MAX_BRUSH_PACK_BYTES: u64 = 64 << 20;
++/// Most presets one brush enhancement pack may add.
++pub const MAX_BRUSH_PACK_PRESETS: usize = 128;
++
++/// A declarative brush enhancement pack. It carries brush presets as data, including the
++/// [`photocraft_paint::Dash`] settings, so a pack installs without compiling or loading code.
++#[derive(serde::Deserialize)]
++#[serde(deny_unknown_fields, rename_all = "camelCase")]
++struct BrushPackFile {
++    format: String,
++    version: u32,
++    #[serde(default)]
++    name: String,
++    #[serde(default)]
++    author: String,
++    #[serde(default)]
++    description: String,
++    brushes: Vec<BrushPackEntry>,
++}
++
++#[derive(serde::Deserialize)]
++#[serde(deny_unknown_fields, rename_all = "camelCase")]
++struct BrushPackEntry {
++    name: String,
++    brush: photocraft_paint::BrushSettings,
++    #[serde(default)]
++    captures: photocraft_paint::PresetCaptures,
++}
++
++/// Import a `.pcbrushpack` JSON file into the brush library as one group.
++///
++/// The pack is data only. It is parsed, validated with the same brush checks as
++/// `tools.setBrush`, then added like an imported brush set; selecting it makes its first brush
++/// current so the next stroke draws with it.
++fn import_brush_pack(s: &mut Session, p: &Value) -> Result<Value> {
++    let cmd = "brush.presets.importPack";
++    let (bytes, stem) = file_bytes_limited(p, cmd, ".pcbrushpack file", MAX_BRUSH_PACK_BYTES)?;
++    let pack: BrushPackFile = serde_json::from_slice(&bytes).map_err(|e| bad(cmd, format!("invalid brush pack: {e}")))?;
++    if pack.format != "photocraft-brush-pack" {
++        return Err(bad(cmd, "not a PhotoCraft brush pack (format must be \"photocraft-brush-pack\")"));
++    }
++    if pack.version != 1 {
++        return Err(bad(cmd, format!("unsupported brush pack version {}; this build reads version 1", pack.version)));
++    }
++    if pack.brushes.is_empty() || pack.brushes.len() > MAX_BRUSH_PACK_PRESETS {
++        return Err(bad(cmd, format!("a brush pack must contain between 1 and {MAX_BRUSH_PACK_PRESETS} brushes")));
++    }
++    if pack.name.chars().count() > super::brush_preset_cmds::MAX_NAME || pack.author.chars().count() > 128 || pack.description.chars().count() > 1024 {
++        return Err(bad(cmd, "the pack's name, author or description is too long"));
++    }
++    let group = match p.get("group") {
++        Some(v) => v.as_str().map(str::trim).filter(|g| !g.is_empty()).ok_or_else(|| bad(cmd, "`group` must be a non-empty string"))?.to_string(),
++        None => {
++            let name = pack.name.trim();
++            if name.is_empty() { if stem.trim().is_empty() { "Imported Brushes".to_string() } else { stem.trim().to_string() } } else { name.to_string() }
++        }
++    };
++    let mut presets = Vec::with_capacity(pack.brushes.len());
++    for (i, entry) in pack.brushes.into_iter().enumerate() {
++        let name = entry.name.trim();
++        if name.is_empty() || name.chars().count() > super::brush_preset_cmds::MAX_NAME {
++            return Err(bad(cmd, format!("brush {}: `name` must be 1-{} characters", i + 1, super::brush_preset_cmds::MAX_NAME)));
++        }
++        crate::brush_defs::validate_brush(&entry.brush, cmd).map_err(|e| bad(cmd, format!("brush {name:?}: {e}")))?;
++        presets.push(photocraft_paint::BrushPreset {
++            name: name.to_string(),
++            brush: entry.brush,
++            builtin: false,
++            group: String::new(),
++            folder: Vec::new(),
++            captures: entry.captures,
++        });
++    }
++    let picked = if p.get("select").and_then(Value::as_bool).unwrap_or(false) {
++        let mut b = presets[0].picked_over(&s.tools.brush);
++        // Opacity takes 1-100 %, as `tools.setBrush` floors it: a preset saved at 0 % would show
++        // 1 % but paint nothing (#11812).
++        b.opacity = b.opacity.max(0.01);
++        s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
++        Some(b)
++    } else {
++        None
++    };
++    let max_bytes = photocraft_io::abr_map::MAX_GROUP_NAME_BYTES;
++    let max_chars = super::brush_preset_cmds::MAX_NAME;
++    let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
++        let bounded = group_prefix(&group, max_bytes, max_chars);
++        if bounded != group.as_str() && s.tools.presets.iter().any(|x| x.group == bounded) {
++            return Err(bad(cmd, "the replacement group name is too long and its shortened name is already in use"));
++        }
++        std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
++        s.tools.forget_missing_presets();
++        bounded.to_owned()
++    } else {
++        let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
++        free_group(&group, max_bytes, max_chars, |g| groups.contains(g))
++    };
++    let mut taken = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
++    let mut names = Vec::with_capacity(presets.len());
++    for mut preset in presets {
++        preset.name = taken.unique(&preset.name);
++        preset.group.clone_from(&group);
++        names.push(preset.name.clone());
++        std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
++    }
++    s.brush_presets_changed();
++    if let Some(b) = picked {
++        *s.tools.brush = b;
++        s.tools.current_preset = names.first().cloned();
++        s.tools.current_preset_occurrence = 0;
++        s.tools.pending_preset_entry = None;
++        s.tools.brush_changed();
++    }
++    Ok(json!({
++        "group": group, "imported": names, "count": names.len(), "version": pack.version,
++        "name": pack.name, "author": pack.author, "description": pack.description,
++    }))
++}
++
+ /// Preset-file command specs.
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+@@ -352,6 +472,16 @@ pub fn specs() -> Vec<CommandSpec> {
+             run: import_image,
+             journal: true,
+         },
++        CommandSpec {
++            id: "brush.presets.importPack",
++            label: "Import Brush Pack…",
++            menu: &[],
++            shortcut: None,
++            params: r##"{"path":".pcbrushpack file"?,"data":base64 bytes?,"group":string?=pack name,"replace":bool=false (first delete the non-built-in presets of a group of the same name; false imports beside it as <group> (2)),"select":bool=true (make the first imported brush current)} → {group, imported, count, version, name, author, description}"##,
++            enabled: always,
++            run: import_brush_pack,
++            journal: true,
++        },
+         CommandSpec {
+             id: "gradient.presets.importGrd",
+             label: "Import Gradients…",
+@@ -1134,6 +1264,84 @@ mod tests {
+         assert_eq!(error.matches("1 MiB").count(), 1, "only the limit reads as 1 MiB: {error}");
+     }
+ 
++    fn dashed_pack() -> Value {
++        json!({
++            "format": "photocraft-brush-pack",
++            "version": 1,
++            "name": "Dashed Brushes",
++            "author": "Test author",
++            "description": "Dashed test presets",
++            "brushes": [
++                {"name": "Dashed Round", "brush": {"size": 24, "hardness": 1.0, "spacing": 0.05, "dash": {"enabled": true, "length": 2.0, "gap": 1.0}}},
++                {"name": "Round Dots", "brush": {"size": 12, "dash": {"enabled": true, "length": 1.0, "gap": 1.0}}}
++            ]
++        })
++    }
++
++    fn pack_params(pack: &Value, more: Value) -> Value {
++        let bytes = serde_json::to_vec(pack).unwrap();
++        let mut p = json!({"data": photocraft_paint::tile::b64_encode(&bytes)});
++        for (k, v) in more.as_object().unwrap() {
++            p[k.as_str()] = v.clone();
++        }
++        p
++    }
++
++    #[test]
++    fn a_brush_pack_imports_dash_presets_and_selects_the_first() {
++        let mut s = crate::session();
++        let imported = s.execute("brush.presets.importPack", pack_params(&dashed_pack(), json!({"select": true}))).unwrap();
++        assert_eq!(imported["group"], "Dashed Brushes");
++        assert_eq!(imported["count"], 2);
++        assert_eq!(imported["imported"], json!(["Dashed Round", "Round Dots"]));
++        let group: Vec<_> = s.tools.presets.iter().filter(|p| p.group == "Dashed Brushes").collect();
++        assert_eq!(group.len(), 2);
++        let round = group.iter().find(|p| p.name == "Dashed Round").unwrap();
++        assert!(round.brush.dash.enabled);
++        assert_eq!((round.brush.dash.length, round.brush.dash.gap), (2.0, 1.0));
++        assert_eq!(s.tools.current_preset.as_deref(), Some("Dashed Round"));
++        assert!(s.tools.brush.dash.enabled, "the selected pack brush is ready to draw with");
++        assert_eq!(s.tools.brush.size, 24.0);
++    }
++
++    #[test]
++    fn a_repeated_pack_gets_a_free_group_and_replace_updates_only_its_group() {
++        let mut s = crate::session();
++        let params = pack_params(&dashed_pack(), json!({}));
++        let first = s.execute("brush.presets.importPack", params.clone()).unwrap();
++        assert_eq!(first["group"], "Dashed Brushes");
++        let second = s.execute("brush.presets.importPack", params.clone()).unwrap();
++        assert_eq!(second["group"], "Dashed Brushes (2)");
++        assert_eq!(second["imported"], json!(["Dashed Round 2", "Round Dots 2"]));
++        let mut edited = dashed_pack();
++        edited["brushes"][0]["brush"]["dash"]["length"] = json!(4.0);
++        s.execute("brush.presets.importPack", pack_params(&edited, json!({"replace": true}))).unwrap();
++        let groups: Vec<_> = s.tools.presets.iter().filter(|p| p.group.starts_with("Dashed Brushes")).collect();
++        assert_eq!(groups.len(), 4, "one replaced group of two and the untouched second group of two");
++        assert_eq!(groups.iter().find(|p| p.group == "Dashed Brushes" && p.name == "Dashed Round").unwrap().brush.dash.length, 4.0);
++        assert_eq!(groups.iter().filter(|p| p.group == "Dashed Brushes (2)").count(), 2);
++    }
++
++    #[test]
++    fn an_invalid_brush_pack_changes_nothing() {
++        let mut s = crate::session();
++        let before = s.tools.presets.len();
++        let mut bad_format = dashed_pack();
++        bad_format["format"] = json!("something-else");
++        let mut bad_version = dashed_pack();
++        bad_version["version"] = json!(2);
++        let mut bad_dash = dashed_pack();
++        bad_dash["brushes"][0]["brush"]["dash"]["length"] = json!(0.5);
++        let mut empty = dashed_pack();
++        empty["brushes"] = json!([]);
++        let mut unknown_field = dashed_pack();
++        unknown_field["brushes"][0]["bogus"] = json!(true);
++        for pack in [bad_format, bad_version, bad_dash, empty, unknown_field] {
++            assert!(s.execute("brush.presets.importPack", pack_params(&pack, json!({}))).is_err(), "{pack}");
++        }
++        assert_eq!(s.tools.presets.len(), before, "a failed pack adds or removes nothing");
++    }
++
+     #[test]
+     fn unique_names() {
+         let mut taken = UniqueNames::new(["A", "a 2"]);
+diff --git a/crates/engine-paint/src/dashed_brush_tests.rs b/crates/engine-paint/src/dashed_brush_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..da357f888d706b05343768dcc407848cc80a08fc
+--- /dev/null
++++ b/crates/engine-paint/src/dashed_brush_tests.rs
+@@ -0,0 +1,83 @@
++//! The shipped brush enhancement pack installs without code and draws dashed strokes through the
++//! ordinary paint command.
++
++use serde_json::json;
++
++fn session() -> crate::Session {
++    let mut s = crate::session();
++    s.execute("file.new", json!({"width": 300, "height": 48, "background": "transparent"})).unwrap();
++    s
++}
++
++fn alpha(s: &crate::Session, x: i32, y: i32) -> f32 {
++    let st = s.active().unwrap();
++    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3]
++}
++
++fn painted(s: &crate::Session, x: std::ops::Range<i32>, y: std::ops::Range<i32>) -> usize {
++    y.flat_map(|y| x.clone().map(move |x| (x, y))).filter(|&(x, y)| alpha(s, x, y) > 0.15).count()
++}
++
++#[test]
++fn the_sample_pack_draws_dashes_directly() {
++    let mut s = session();
++    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/brush-packs/dashed-brushes.pcbrushpack");
++    let imported = s.execute("brush.presets.importPack", json!({"path": path, "select": true})).unwrap();
++    assert_eq!(imported["group"], "Dashed Brushes");
++    assert_eq!(imported["count"], 4);
++    assert_eq!(s.tools.current_preset.as_deref(), Some("Dashed Round"));
++
++    s.execute("paint.stroke", json!({"points": [[10, 24], [250, 24]]})).unwrap();
++
++    // Dashed Round: 24 px tip, 2-diameter visible dashes and a 1-diameter gap.
++    assert!(alpha(&s, 30, 24) > 0.99, "the first run is painted");
++    assert_eq!(alpha(&s, 58, 24), 0.0, "the gap after the first run is clear");
++    assert!(alpha(&s, 90, 24) > 0.99, "the next run repeats along the stroke");
++    assert_eq!(alpha(&s, 125, 24), 0.0, "the second gap is clear");
++    assert_eq!(alpha(&s, 24, 4), 0.0, "the stroke stays within its tip's width");
++}
++
++#[test]
++fn a_dashed_brush_rejects_an_impossible_run_length() {
++    let mut s = session();
++    let error = s.execute("tools.setBrush", json!({"dash": {"enabled": true, "length": 0.5}})).unwrap_err().to_string();
++    assert!(error.contains("dash length"), "{error}");
++}
++
++#[test]
++fn a_toothed_brush_rejects_overlapping_neighbor_intervals() {
++    let mut s = session();
++    let error = s.execute("tools.setBrush", json!({"teeth": {"enabled": true, "interval": 1.0, "width": 2.0, "height": 2.0}})).unwrap_err().to_string();
++    assert!(error.contains("tooth interval"), "{error}");
++}
++
++#[test]
++fn the_toothed_pack_draws_both_sides_and_one_sided_triangles() {
++    let mut s = session();
++    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/brush-packs/toothed-lines.pcbrushpack");
++    let imported = s.execute("brush.presets.importPack", json!({"path": path, "select": true})).unwrap();
++    assert_eq!(imported["group"], "Toothed Lines");
++    assert_eq!(imported["count"], 4);
++    assert_eq!(s.tools.current_preset.as_deref(), Some("Alternating Toothed Line"));
++    s.execute("paint.stroke", json!({"points": [[10, 30], [250, 30]]})).unwrap();
++    assert!(painted(&s, 8..252, 14..28) > 20, "alternating teeth appear above the baseline");
++    assert!(painted(&s, 8..252, 33..46) > 20, "alternating teeth appear below the baseline");
++
++    s.execute("file.new", json!({"width": 300, "height": 48, "background": "transparent"})).unwrap();
++    s.execute("tools.setBrush", json!({"preset": "One-sided Toothed Line", "size": 1.5})).unwrap();
++    s.execute("paint.stroke", json!({"points": [[10, 30], [250, 30]]})).unwrap();
++    assert_eq!(painted(&s, 8..252, 14..28), 0, "the one-sided line has no teeth above a rightward stroke");
++    assert!(painted(&s, 8..252, 33..46) > 20, "the one-sided line puts its teeth below a rightward stroke");
++
++    s.execute("file.new", json!({"width": 300, "height": 48, "background": "transparent"})).unwrap();
++    s.execute("tools.setBrush", json!({"preset": "Alternating Filled Toothed Line", "size": 1.5})).unwrap();
++    s.execute("paint.stroke", json!({"points": [[10, 30], [250, 30]]})).unwrap();
++    assert!(alpha(&s, 16, 25) > 0.5, "the filled preset paints the inside of an upper tooth");
++    assert!(alpha(&s, 58, 35) > 0.5, "the filled preset paints the inside of a lower tooth");
++
++    s.execute("file.new", json!({"width": 300, "height": 48, "background": "transparent"})).unwrap();
++    s.execute("tools.setBrush", json!({"preset": "One-sided Filled Toothed Line", "size": 1.5})).unwrap();
++    s.execute("paint.stroke", json!({"points": [[10, 30], [250, 30]]})).unwrap();
++    assert_eq!(painted(&s, 8..252, 14..28), 0, "the filled one-sided line has no teeth above a rightward stroke");
++    assert!(alpha(&s, 16, 35) > 0.5, "the filled one-sided line paints the triangle interior below");
++}
+diff --git a/crates/engine-paint/src/lib.rs b/crates/engine-paint/src/lib.rs
+index 69f08f8cf696226ad66d0007847d2b3ce9b9eeb9..1732f5a180419958b27b6bf0788fd8f3a61970bd 100644
+--- a/crates/engine-paint/src/lib.rs
++++ b/crates/engine-paint/src/lib.rs
+@@ -47,6 +47,8 @@ mod brush_selected_areas_channel_tests;
+ #[cfg(test)]
+ mod clear_soft_selection_tests;
+ #[cfg(test)]
++mod dashed_brush_tests;
++#[cfg(test)]
+ mod eraser_gray_background_tests;
+ #[cfg(test)]
+ mod fill_quick_mask_refusals_tests;
+diff --git a/crates/paint/src/brush.rs b/crates/paint/src/brush.rs
+index f49eba53bf6ec24a5d429931ab9e747f887c84c8..a6534154e023919fe3615dda81aac9476b1044a0 100644
+--- a/crates/paint/src/brush.rs
++++ b/crates/paint/src/brush.rs
+@@ -23,6 +23,11 @@ pub const MAX_BRUSH_SIZE: f32 = 5000.0;
+ /// centre to infinity (#977).
+ pub const MAX_SCATTER: f32 = 10.0;
+ 
++/// Largest dash length, gap and offset accepted, in tip diameters.
++pub const MAX_DASH_FACTOR: f32 = 64.0;
++/// Largest tooth interval, size and offset accepted, in tip diameters.
++pub const MAX_TEETH_FACTOR: f32 = 64.0;
++
+ /// What drives a dynamic parameter (Photoshop's "Control" pop-ups).
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+ #[serde(rename_all = "camelCase")]
+@@ -577,6 +582,115 @@ impl Default for Smoothing {
+     }
+ }
+ 
++/// A dashed brush: painted runs alternate with gaps along the stroke.
++///
++/// Lengths are in diameters of the brush's nominal tip, so a preset keeps its proportions when
++/// Size changes. `length` counts the visible paint including the round tip's caps: it must be at
++/// least one diameter. `gap` is the clear distance between neighboring runs and may be zero for a
++/// continuous line. `offset` shifts the pattern along the stroke; 0 starts a run at the first
++/// point.
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
++#[serde(default, rename_all = "camelCase")]
++pub struct Dash {
++    pub enabled: bool,
++    /// Visible length of each painted run, in tip diameters (at least 1).
++    pub length: f32,
++    /// Visible gap between runs, in tip diameters.
++    pub gap: f32,
++    /// Pattern shift along the stroke, in tip diameters.
++    pub offset: f32,
++}
++
++impl Default for Dash {
++    fn default() -> Self {
++        Self { enabled: false, length: 2.0, gap: 1.0, offset: 0.0 }
++    }
++}
++
++impl Dash {
++    /// Whether this is the default solid brush, omitted from brush JSON to keep older brush
++    /// descriptions unchanged until the feature is used.
++    pub fn is_default(&self) -> bool {
++        *self == Self::default()
++    }
++
++    /// Whether a dab stamped at `arc` pixels from the start of the path belongs to a painted run.
++    ///
++    /// The centers of round-tip dabs stop half a tip diameter short of each end, so the ink
++    /// (including both round caps) has the requested visual length and the gap stays clear.
++    pub fn allows(&self, arc: f64, diameter: f32) -> bool {
++        if !self.enabled {
++            return true;
++        }
++        let diameter = if diameter.is_finite() { f64::from(diameter.max(0.0)) } else { 0.0 };
++        let length = if self.length.is_finite() { f64::from(self.length.max(1.0)) } else { 2.0 };
++        let gap = if self.gap.is_finite() { f64::from(self.gap.max(0.0)) } else { 1.0 };
++        let offset = if self.offset.is_finite() { f64::from(self.offset) } else { 0.0 };
++        if gap <= 0.0 {
++            return true;
++        }
++        let period = (length + gap) * diameter;
++        if period <= 0.0 || !period.is_finite() || !arc.is_finite() {
++            return false;
++        }
++        let phase = (arc - offset * diameter).rem_euclid(period);
++        let centers_end = (length - 1.0) * diameter;
++        phase <= centers_end
++    }
++}
++
++/// Which side of the direction of travel the triangular teeth point toward.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
++#[serde(rename_all = "camelCase")]
++pub enum ToothSide {
++    /// Alternate left and right, beginning on the left of the direction of travel.
++    #[default]
++    Alternate,
++    /// Every tooth points left of the direction of travel (above the line when drawing rightward).
++    Left,
++    /// Every tooth points right of the direction of travel (below the line when drawing rightward).
++    Right,
++}
++
++/// A toothed line: triangular ticks at regular intervals along the brush stroke.
++///
++/// A stroke draws the ordinary continuous brush line, then either outlines each triangle with the
++/// same brush tip along the two sloping sides or fills it, according to `filled`. All lengths are
++/// in diameters of the nominal tip, so the line style keeps its proportions with Size. `interval`
++/// is the along-path distance between tooth centers; it must be at least `width` so neighboring
++/// teeth do not overlap.
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
++#[serde(default, rename_all = "camelCase")]
++pub struct Teeth {
++    pub enabled: bool,
++    /// Distance between tooth centers along the stroke, in tip diameters.
++    pub interval: f32,
++    /// Height from the baseline to the apex, in tip diameters.
++    pub height: f32,
++    /// Width of the triangle base along the baseline, in tip diameters.
++    pub width: f32,
++    /// Solid triangular teeth instead of hollow outlines. Omitted from JSON when false.
++    #[serde(skip_serializing_if = "std::ops::Not::not")]
++    pub filled: bool,
++    /// One side of the stroke, or alternating sides.
++    pub side: ToothSide,
++    /// Distance of the first tooth center from the stroke start, in tip diameters.
++    pub offset: f32,
++}
++
++impl Default for Teeth {
++    fn default() -> Self {
++        Self { enabled: false, interval: 16.0, height: 4.0, width: 3.0, filled: false, side: ToothSide::Alternate, offset: 0.0 }
++    }
++}
++
++impl Teeth {
++    /// Whether this is the default solid line, omitted from brush JSON until the feature is used.
++    pub fn is_default(&self) -> bool {
++        *self == Self::default()
++    }
++}
++
+ /// A complete brush: tip shape, dynamics, and stroke-level options.
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+ #[serde(default, rename_all = "camelCase")]
+@@ -660,6 +774,12 @@ pub struct BrushSettings {
+     /// Build-up rate in dabs per second.
+     pub build_up_rate: f32,
+     pub smoothing: Smoothing,
++    /// Dashed runs along the stroke (off by default: a solid brush).
++    #[serde(skip_serializing_if = "Dash::is_default")]
++    pub dash: Dash,
++    /// Triangular teeth along the stroke (off by default: an ordinary line).
++    #[serde(skip_serializing_if = "Teeth::is_default")]
++    pub teeth: Teeth,
+     /// Keep the current texture (pattern + scale) when switching to another textured preset.
+     pub protect_texture: bool,
+     /// Sections whose settings stay when another preset is picked (tool state, like Photoshop's locks).
+@@ -710,6 +830,8 @@ impl Default for BrushSettings {
+             // About ten dabs a second while held still, Photoshop's Airbrush rate (#11886).
+             build_up_rate: 10.0,
+             smoothing: Smoothing::default(),
++            dash: Dash::default(),
++            teeth: Teeth::default(),
+             protect_texture: false,
+             locks: SectionLocks::default(),
+             mixer: MixerSettings::default(),
+@@ -762,6 +884,22 @@ impl BrushSettings {
+         brush.flow = nan_or(brush.flow, 1.0);
+         brush.hardness = nan_or(brush.hardness, 1.0);
+         brush.spacing = nan_or(brush.spacing, 0.1);
++        brush.dash = Dash {
++            enabled: brush.dash.enabled,
++            length: nan_or(brush.dash.length, 2.0).clamp(1.0, MAX_DASH_FACTOR),
++            gap: nan_or(brush.dash.gap, 1.0).clamp(0.0, MAX_DASH_FACTOR),
++            offset: if brush.dash.offset.is_finite() { brush.dash.offset.clamp(-MAX_DASH_FACTOR, MAX_DASH_FACTOR) } else { 0.0 },
++        };
++        let tooth_width = nan_or(brush.teeth.width, 3.0).clamp(0.25, 32.0);
++        brush.teeth = Teeth {
++            enabled: brush.teeth.enabled,
++            interval: nan_or(brush.teeth.interval, 16.0).clamp(0.25, MAX_TEETH_FACTOR).max(tooth_width),
++            height: nan_or(brush.teeth.height, 4.0).clamp(0.25, 32.0),
++            width: tooth_width,
++            filled: brush.teeth.filled,
++            side: brush.teeth.side,
++            offset: if brush.teeth.offset.is_finite() { brush.teeth.offset.clamp(-MAX_TEETH_FACTOR, MAX_TEETH_FACTOR) } else { 0.0 },
++        };
+         brush.dual_brush.hardness = nan_or(brush.dual_brush.hardness, 1.0);
+         brush.dual_brush.spacing = nan_or(brush.dual_brush.spacing, 0.25);
+         brush
+diff --git a/crates/paint/src/dash_tests.rs b/crates/paint/src/dash_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dcfc58bdc8c80bc8b99ccc7b2b0da2ae4e8a4875
+--- /dev/null
++++ b/crates/paint/src/dash_tests.rs
+@@ -0,0 +1,90 @@
++//! Dashed runs stay tied to distance along the stroke, including when live input arrives in pieces.
++
++use photocraft_color::PixelFormat;
++use photocraft_raster::Surface;
++
++use crate::{BrushSettings, Dash, Stroke, StrokePoint, StrokeRenderer, apply_stroke};
++
++fn brush(length: f32, gap: f32) -> BrushSettings {
++    BrushSettings {
++        size: 8.0,
++        hardness: 1.0,
++        spacing: 0.05,
++        spacing_enabled: true,
++        smoothing: crate::Smoothing { enabled: false, ..Default::default() },
++        dash: Dash { enabled: true, length, gap, offset: 0.0 },
++        ..Default::default()
++    }
++}
++
++fn stroke(points: &[(f64, f64)], brush: &BrushSettings) -> Stroke {
++    Stroke { brush: brush.clone(), points: points.iter().map(|&(x, y)| StrokePoint::new(x, y, 1.0)).collect() }
++}
++
++fn alpha(surface: &Surface, x: i32, y: i32) -> f32 {
++    surface.rgba(x, y)[3]
++}
++
++#[test]
++fn a_dashed_brush_alternates_ink_and_clear_gaps() {
++    let mut surface = Surface::new(PixelFormat::RGBA8);
++    let damage = apply_stroke(&mut surface, &stroke(&[(10.0, 20.0), (250.0, 20.0)], &brush(3.0, 2.0)), None, false);
++
++    assert!(damage.contains(20, 20));
++    assert!(alpha(&surface, 20, 20) > 0.99, "inside the first painted run");
++    assert_eq!(alpha(&surface, 40, 20), 0.0, "inside the clear gap after the first run");
++    assert!(alpha(&surface, 60, 20) > 0.99, "inside the second painted run");
++    assert_eq!(alpha(&surface, 80, 20), 0.0, "inside the second clear gap");
++}
++
++#[test]
++fn a_zero_gap_keeps_the_line_continuous() {
++    let mut dashed = Surface::new(PixelFormat::RGBA8);
++    let mut solid = Surface::new(PixelFormat::RGBA8);
++    apply_stroke(&mut dashed, &stroke(&[(10.0, 20.0), (120.0, 20.0)], &brush(2.0, 0.0)), None, false);
++    apply_stroke(
++        &mut solid,
++        &stroke(&[(10.0, 20.0), (120.0, 20.0)], &BrushSettings { dash: Dash { enabled: false, ..Default::default() }, ..brush(2.0, 0.0) }),
++        None,
++        false,
++    );
++    for x in 12..=118 {
++        assert!(alpha(&dashed, x, 20) > 0.99, "a zero gap stays painted at x={x}");
++        assert!(alpha(&solid, x, 20) > 0.99, "the ordinary solid brush paints at x={x}");
++    }
++}
++
++#[test]
++fn dashed_dabs_continue_across_chunked_input() {
++    let b = brush(2.0, 1.0);
++    let points: Vec<(f64, f64)> = (0..=20).map(|i| (10.0 + f64::from(i) * 7.0, 20.0 + (i as f64 * 0.37).sin() * 5.0)).collect();
++    let mut one = Surface::new(PixelFormat::RGBA8);
++    let one_damage = apply_stroke(&mut one, &stroke(&points, &b), None, false);
++    let full = stroke(&points, &b);
++    let mut live = StrokeRenderer::new(&full.brush, Some(PixelFormat::RGBA8), 1.0);
++    for chunk in points.chunks(3) {
++        let p: Vec<_> = chunk.iter().map(|&(x, y)| StrokePoint::new(x, y, 1.0)).collect();
++        live.push(&p);
++    }
++    live.finish();
++    let pre = Surface::new(PixelFormat::RGBA8);
++    let mut incremental = Surface::new(PixelFormat::RGBA8);
++    let incremental_damage = live.composite(&pre, &mut incremental, None, false, true);
++    let area = one_damage.union(&incremental_damage);
++
++    for y in area.y0..area.y1 {
++        for x in area.x0..area.x1 {
++            let (a, b) = (alpha(&one, x, y), alpha(&incremental, x, y));
++            assert!((a - b).abs() < 1.0 / 255.0, "({x}, {y}): one shot {a}, incremental {b}");
++        }
++    }
++}
++
++#[test]
++fn a_single_dash_starts_at_the_stroke_start() {
++    let mut surface = Surface::new(PixelFormat::RGBA8);
++    let damage = apply_stroke(&mut surface, &stroke(&[(20.0, 20.0)], &brush(2.0, 1.0)), None, false);
++    assert!(damage.contains(24, 20));
++    assert!(alpha(&surface, 20, 20) > 0.99, "a short stroke still paints its first dash");
++    assert!(alpha(&surface, 24, 20) > 0.1, "the dash has the brush's round cap");
++}
+diff --git a/crates/paint/src/dynamics.rs b/crates/paint/src/dynamics.rs
+index 83d5ce51d613752ccd39dd2fc2a7ac8d917bd9b6..2f1e03da44ba86dd7a88caeb8ffc497889f2f686 100644
+--- a/crates/paint/src/dynamics.rs
++++ b/crates/paint/src/dynamics.rs
+@@ -6,7 +6,7 @@
+ 
+ use photocraft_geom::Point;
+ 
+-use crate::brush::{BrushSettings, Control, Dynamic, Smoothing};
++use crate::brush::{BrushSettings, Control, Dash, Dynamic, Smoothing, Teeth, ToothSide};
+ use crate::rng::{rand_signed, rand01, stream};
+ use crate::{Dab, StrokePoint};
+ 
+@@ -624,6 +624,13 @@ pub struct PathWalker {
+     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
+     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
+     stepped: Option<(f64, f64)>,
++    /// Path distance already walked before the current input segment.
++    travelled: f64,
++    /// Dashed runs and the nominal tip diameter that scales their lengths; None for a solid path.
++    dash: Option<(Dash, f64)>,
++    /// `(origin x, origin y, unit x, unit y, length)` of the segment currently being emitted, so
++    /// each dab's arc position is measured along the same path the brush follows.
++    segment: Option<(f64, f64, f64, f64, f64)>,
+ }
+ 
+ impl PathWalker {
+@@ -644,9 +651,29 @@ impl PathWalker {
+             cell: None,
+             end_step_tolerance: None,
+             stepped: None,
++            travelled: 0.0,
++            dash: None,
++            segment: None,
+         }
+     }
+ 
++    /// Restrict steps to the painted runs of `pattern`, scaled by `diameter`.
++    fn with_dash(mut self, pattern: Dash, diameter: f64) -> Self {
++        self.dash = pattern.enabled.then_some((pattern, diameter));
++        self
++    }
++
++    /// Distance along the stroke of `point` on the segment currently being walked.
++    fn arc(&self, point: &StrokePoint) -> f64 {
++        let local = self.segment.map_or(0.0, |(x, y, ux, uy, len)| ((point.x - x) * ux + (point.y - y) * uy).clamp(0.0, len));
++        self.travelled + local
++    }
++
++    /// Whether the step at `point` falls in a painted run.
++    fn dash_allows(&self, point: &StrokePoint) -> bool {
++        self.dash.is_none_or(|(dash, diameter)| dash.allows(self.arc(point), diameter as f32))
++    }
++
+     /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
+     /// where the pointer did: the Eraser's Block, whose square follows the pointer's sub-pixel
+     /// position (#17667).
+@@ -752,6 +779,12 @@ impl PathWalker {
+         if self.step >= MAX_STEPS_PER_STROKE {
+             return;
+         }
++        if !self.dash_allows(&point) {
++            // The spacing slot still advances the dynamics, as the gap is part of the path. The
++            // endpoint marker only moves for an actual dab, so a skipped end step may still land.
++            self.step += 1;
++            return;
++        }
+         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, timed };
+         self.step += 1;
+         self.stepped = Some((point.x, point.y));
+@@ -775,6 +808,7 @@ impl PathWalker {
+         if len > 1e-9 {
+             self.note_direction(dx, dy);
+         }
++        self.segment = (len.is_finite() && len > 1e-9).then_some((a.x, a.y, dx / len, dy / len, len));
+         if let Some(f) = self.pending_first.take() {
+             if let Some(g) = self.grid {
+                 self.cell = Some(StrokePoint { x: grid_cell(f.x, g), y: grid_cell(f.y, g), ..f });
+@@ -826,7 +860,7 @@ impl PathWalker {
+                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
+                     self.time_acc = 0.0;
+                     self.emit_timed(p, out);
+-                    self.last = Some(p);
++                    self.complete_segment(p, len);
+                     return;
+                 }
+                 self.time_acc += dt;
+@@ -845,7 +879,16 @@ impl PathWalker {
+                 }
+             }
+         }
++        self.complete_segment(p, len);
++    }
++
++    /// The input segment ending at `p` is walked: advance the dash phase and forget its projection.
++    fn complete_segment(&mut self, p: StrokePoint, len: f64) {
+         self.last = Some(p);
++        self.segment = None;
++        if len.is_finite() && len > 0.0 {
++            self.travelled += len;
++        }
+     }
+ 
+     fn note_direction(&mut self, dx: f64, dy: f64) {
+@@ -1379,6 +1422,159 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
+     }
+ }
+ 
++/// Triangular teeth laid along a brush stroke without changing the ordinary dabs.
++#[derive(Clone, Debug)]
++struct ToothWalker {
++    teeth: Teeth,
++    dash: Dash,
++    diameter: f64,
++    previous: Option<StrokePoint>,
++    travelled: f64,
++    next_at: f64,
++    next_left: bool,
++    slots: u64,
++    step: u64,
++    initial_direction: Option<f32>,
++}
++
++impl ToothWalker {
++    fn new(brush: &BrushSettings) -> Option<Self> {
++        brush.teeth.enabled.then(|| {
++            let diameter = f64::from(brush.size.max(0.5));
++            let interval = f64::from(brush.teeth.interval.max(0.25)) * diameter;
++            let next_at = (f64::from(brush.teeth.offset) * diameter).rem_euclid(interval);
++            Self {
++                teeth: brush.teeth,
++                dash: brush.dash,
++                diameter,
++                previous: None,
++                travelled: 0.0,
++                next_at,
++                next_left: true,
++                slots: 0,
++                step: 0,
++                initial_direction: None,
++            }
++        })
++    }
++
++    /// Bounds for a hostile stroke: finite tooth slots and outline samples per stroke.
++    const MAX_SLOTS: u64 = 1 << 16;
++    const MAX_STEPS: u64 = 1 << 20;
++
++    /// One edge of a triangle, sampled densely enough for the round tip to join into a clean line.
++    fn edge(&mut self, from: Point, to: Point, anchor: StrokePoint, direction: f32, builder: &mut DabBuilder, out: &mut Vec<Dab>) {
++        let (dx, dy) = (to.x - from.x, to.y - from.y);
++        let len = dx.hypot(dy);
++        if !len.is_finite() || len <= 1e-9 {
++            return;
++        }
++        let sample = (self.diameter * 0.25).max(0.5);
++        let count = (len / sample).ceil().clamp(1.0, 4096.0) as u32;
++        let edge_dir = (-dy).atan2(dx) as f32;
++        let initial = *self.initial_direction.get_or_insert(direction);
++        for i in 0..=count {
++            if self.step >= Self::MAX_STEPS {
++                break;
++            }
++            let t = f64::from(i) / f64::from(count);
++            let point = StrokePoint { x: from.x + dx * t, y: from.y + dy * t, ..anchor };
++            let step = StepInput { point, direction: edge_dir, initial_direction: initial, step: self.step, timed: false };
++            self.step = self.step.saturating_add(1);
++            builder.build_step(step, out);
++        }
++    }
++
++    /// Fill a solid tooth with the same round tip by laying overlapping dabs across narrowing rows.
++    fn fill(&mut self, left: Point, right: Point, apex: Point, anchor: StrokePoint, builder: &mut DabBuilder, out: &mut Vec<Dab>) {
++        let sample = (self.diameter * 0.25).max(0.5);
++        let mid_x = (left.x + right.x) * 0.5;
++        let mid_y = (left.y + right.y) * 0.5;
++        let height = (apex.x - mid_x).hypot(apex.y - mid_y);
++        if !height.is_finite() || height <= 1e-9 {
++            return;
++        }
++        let rows = (height / sample).ceil().clamp(1.0, 4096.0) as u32;
++        let direction = (-(right.y - left.y)).atan2(right.x - left.x) as f32;
++        let initial = *self.initial_direction.get_or_insert(direction);
++        for row in 0..=rows {
++            if self.step >= Self::MAX_STEPS {
++                break;
++            }
++            let t = f64::from(row) / f64::from(rows);
++            let x0 = left.x + (apex.x - left.x) * t;
++            let y0 = left.y + (apex.y - left.y) * t;
++            let x1 = right.x + (apex.x - right.x) * t;
++            let y1 = right.y + (apex.y - right.y) * t;
++            let span = (x1 - x0).hypot(y1 - y0);
++            let segments = if span.is_finite() && span > 1e-9 { (span / sample).ceil().clamp(1.0, 4096.0) as u32 } else { 0 };
++            // A zero-width row has one dab at its apex. Wider rows include both boundary points.
++            let steps = segments;
++            for j in 0..=steps {
++                if self.step >= Self::MAX_STEPS {
++                    break;
++                }
++                let u = if steps == 0 { 0.0 } else { f64::from(j) / f64::from(steps) };
++                let point = StrokePoint { x: x0 + (x1 - x0) * u, y: y0 + (y1 - y0) * u, ..anchor };
++                let step = StepInput { point, direction, initial_direction: initial, step: self.step, timed: false };
++                self.step = self.step.saturating_add(1);
++                builder.build_step(step, out);
++            }
++        }
++    }
++
++    /// Add the tooth centered at `center` on the segment whose unit tangent is `(ux, uy)`.
++    fn tooth(&mut self, center: StrokePoint, ux: f64, uy: f64, left: bool, builder: &mut DabBuilder, out: &mut Vec<Dab>) {
++        let diameter = self.diameter;
++        let half_width = f64::from(self.teeth.width) * diameter * 0.5;
++        let height = f64::from(self.teeth.height) * diameter;
++        // Screen coordinates have y growing downward. The left of travel (rightward => upward)
++        // is (uy, -ux); its opposite is the right-hand side.
++        let (nx, ny) = if left { (uy, -ux) } else { (-uy, ux) };
++        let a = Point::new(center.x - ux * half_width, center.y - uy * half_width);
++        let b = Point::new(center.x + ux * half_width, center.y + uy * half_width);
++        let apex = Point::new(center.x + nx * height, center.y + ny * height);
++        let travel = (-uy).atan2(ux) as f32;
++        if self.teeth.filled {
++            self.fill(a, b, apex, center, builder, out);
++        } else {
++            self.edge(a, apex, center, travel, builder, out);
++            self.edge(apex, b, center, travel, builder, out);
++        }
++    }
++
++    /// Consume the next point of the smoothed stroke, adding any teeth whose centers it passes.
++    fn push(&mut self, point: StrokePoint, builder: &mut DabBuilder, out: &mut Vec<Dab>) {
++        let Some(previous) = self.previous.replace(point) else { return };
++        let (dx, dy) = (point.x - previous.x, point.y - previous.y);
++        let len = dx.hypot(dy);
++        if !len.is_finite() || len <= 1e-9 {
++            return;
++        }
++        let end = self.travelled + len;
++        while self.next_at <= end + 1e-9 && self.slots < Self::MAX_SLOTS && self.step < Self::MAX_STEPS {
++            self.slots = self.slots.saturating_add(1);
++            let t = ((self.next_at - self.travelled) / len).clamp(0.0, 1.0);
++            let center = lerp_pt(&previous, &point, t);
++            let (ux, uy) = (dx / len, dy / len);
++            // A tooth on a dashed stroke paints only when its center falls in a painted run.
++            if self.dash.allows(self.next_at, self.diameter as f32) {
++                let left = match self.teeth.side {
++                    ToothSide::Alternate => self.next_left,
++                    ToothSide::Left => true,
++                    ToothSide::Right => false,
++                };
++                self.tooth(center, ux, uy, left, builder, out);
++                if self.teeth.side == ToothSide::Alternate {
++                    self.next_left = !self.next_left;
++                }
++            }
++            self.next_at += f64::from(self.teeth.interval) * self.diameter;
++        }
++        self.travelled = end;
++    }
++}
++
+ /// Incremental dab generation for a whole brush (primary and optional dual dabs).
+ #[derive(Clone, Debug)]
+ pub struct DabGenerator {
+@@ -1399,6 +1595,7 @@ pub struct DabGenerator {
+     step_brush: std::sync::Arc<BrushSettings>,
+     stationary_airbrush: Option<StationaryAirbrush>,
+     background_spacing: Option<BackgroundEraserSpacing>,
++    teeth: Option<ToothWalker>,
+ }
+ 
+ /// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
+@@ -1612,7 +1809,10 @@ impl DabGenerator {
+         let brush = brush.bounded_for_render();
+         let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
+         let dual_on = brush.dual_brush.enabled;
++        let dash = (brush.dash, f64::from(brush.size));
++        let teeth = ToothWalker::new(&brush);
+         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
++        walker = walker.with_dash(dash.0, dash.1);
+         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
+         // The Block's square follows the pointer's sub-pixel position, so it steps on the line
+         // itself and ends on its last point (#17667).
+@@ -1630,13 +1830,14 @@ impl DabGenerator {
+             last_input: None,
+             smoother,
+             walker,
+-            dual_walker: dual_on.then(|| PathWalker::new(None)),
++            dual_walker: dual_on.then(|| PathWalker::new(None).with_dash(dash.0, dash.1)),
+             builder: DabBuilder::new(&brush),
+             dual: dual_on.then(|| DualBuilder::new(&brush)),
+             scratch: Vec::new(),
+             step_brush: std::sync::Arc::new(brush),
+             stationary_airbrush: None,
+             background_spacing: None,
++            teeth,
+         }
+     }
+ 
+@@ -1708,6 +1909,9 @@ impl DabGenerator {
+                 let step = db.step_len(&p);
+                 w.push(p, &|_| step, &mut |s| db.build(&s, dual));
+             }
++            if let Some(teeth) = self.teeth.as_mut() {
++                teeth.push(p, builder, dabs);
++            }
+         }
+     }
+ 
+diff --git a/crates/paint/src/lib.rs b/crates/paint/src/lib.rs
+index c9c39a4c4b5dd41f3a09009d215653c1f1953ee2..2ffafe1b8185c4b324d4b7e9588e3b6f96aaa561 100644
+--- a/crates/paint/src/lib.rs
++++ b/crates/paint/src/lib.rs
+@@ -36,8 +36,8 @@ pub mod symmetry;
+ pub mod tile;
+ 
+ pub use brush::{
+-    BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_SCATTER, MaskMode, Pattern, PatternStyle, Pose, PresetCaptures,
+-    Scattering, SectionLocks, ShapeDynamics, Smoothing, Texture, TipShape, Transfer,
++    BrushPreset, BrushSettings, ColorDynamics, Control, Dash, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_DASH_FACTOR, MAX_SCATTER, MAX_TEETH_FACTOR, MaskMode,
++    Pattern, PatternStyle, Pose, PresetCaptures, Scattering, SectionLocks, ShapeDynamics, Smoothing, Teeth, Texture, TipShape, ToothSide, Transfer,
+ };
+ pub use curve::ResponseCurve;
+ pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
+@@ -531,6 +531,10 @@ mod airbrush_rate_tests;
+ mod bg_eraser_spacing_half_tip_tests;
+ #[cfg(test)]
+ mod brush_tests;
++
++#[cfg(test)]
++mod dash_tests;
++
+ #[cfg(test)]
+ mod eraser_soft_build_up_falloff_tests;
+ #[cfg(test)]
+@@ -539,6 +543,8 @@ mod mixer_click_empty_layer_tests;
+ mod mixer_load_supply_tests;
+ #[cfg(test)]
+ mod mixer_wet_mix_tests;
++#[cfg(test)]
++mod teeth_tests;
+ 
+ #[cfg(test)]
+ mod smoothing_catch_up_default_tests;
+diff --git a/crates/paint/src/teeth_tests.rs b/crates/paint/src/teeth_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2c7d553040beaf74cf400d5dfe47176b66b27fc
+--- /dev/null
++++ b/crates/paint/src/teeth_tests.rs
+@@ -0,0 +1,95 @@
++//! Toothed lines keep a continuous baseline and outline triangular teeth on the chosen side(s).
++
++use photocraft_color::PixelFormat;
++use photocraft_raster::Surface;
++
++use crate::{BrushSettings, Smoothing, Stroke, StrokePoint, Teeth, ToothSide, apply_stroke};
++
++fn brush(side: ToothSide) -> BrushSettings {
++    BrushSettings {
++        size: 1.5,
++        hardness: 1.0,
++        spacing: 0.1,
++        spacing_enabled: true,
++        smoothing: Smoothing { enabled: false, ..Default::default() },
++        teeth: Teeth { enabled: true, interval: 28.0, height: 6.5, width: 4.5, filled: false, side, offset: 4.0 },
++        ..Default::default()
++    }
++}
++
++fn alpha(surface: &Surface, x: i32, y: i32) -> f32 {
++    surface.rgba(x, y)[3]
++}
++
++fn count(surface: &Surface, x: std::ops::Range<i32>, y: std::ops::Range<i32>) -> usize {
++    y.flat_map(|y| x.clone().map(move |x| (x, y))).filter(|&(x, y)| alpha(surface, x, y) > 0.15).count()
++}
++
++#[test]
++fn alternating_teeth_outline_the_triangles_on_both_sides() {
++    let mut surface = Surface::new(PixelFormat::RGBA8);
++    let stroke = Stroke { brush: brush(ToothSide::Alternate), points: vec![StrokePoint::new(10.0, 30.0, 1.0), StrokePoint::new(230.0, 30.0, 1.0)] };
++    apply_stroke(&mut surface, &stroke, None, false);
++
++    let above = count(&surface, 8..232, 14..28);
++    let below = count(&surface, 8..232, 33..46);
++    assert!(above > 20, "alternating teeth reach above the baseline ({above})");
++    assert!(below > 20, "alternating teeth reach below the baseline ({below})");
++    assert!(alpha(&surface, 30, 30) > 0.1, "the thin baseline stays continuous between teeth");
++    assert!(alpha(&surface, 16, 25) < 0.1, "the triangle is outlined rather than filled");
++}
++
++#[test]
++fn one_sided_teeth_point_only_to_the_requested_side() {
++    let mut right = Surface::new(PixelFormat::RGBA8);
++    let stroke = Stroke { brush: brush(ToothSide::Right), points: vec![StrokePoint::new(10.0, 30.0, 1.0), StrokePoint::new(230.0, 30.0, 1.0)] };
++    apply_stroke(&mut right, &stroke, None, false);
++    assert_eq!(count(&right, 8..232, 14..28), 0, "no tooth points above a rightward stroke");
++    assert!(count(&right, 8..232, 33..46) > 20, "teeth point below a rightward stroke");
++
++    let mut left = Surface::new(PixelFormat::RGBA8);
++    let stroke = Stroke { brush: brush(ToothSide::Left), ..stroke };
++    apply_stroke(&mut left, &stroke, None, false);
++    assert!(count(&left, 8..232, 14..28) > 20, "left teeth point above a rightward stroke");
++    assert_eq!(count(&left, 8..232, 33..46), 0, "no left tooth points below a rightward stroke");
++}
++
++#[test]
++fn teeth_are_mirrored_when_the_stroke_runs_the_other_way() {
++    let rightward = Stroke { brush: brush(ToothSide::Right), points: vec![StrokePoint::new(10.0, 30.0, 1.0), StrokePoint::new(230.0, 30.0, 1.0)] };
++    let mut forward = Surface::new(PixelFormat::RGBA8);
++    apply_stroke(&mut forward, &rightward, None, false);
++
++    let mut backward = Surface::new(PixelFormat::RGBA8);
++    let mut points = rightward.points.clone();
++    points.reverse();
++    apply_stroke(&mut backward, &Stroke { points, ..rightward }, None, false);
++    assert_eq!(count(&backward, 8..232, 33..46), 0, "reversing moves a right-side tooth to the other side");
++    assert!(count(&backward, 8..232, 14..28) > 20, "and it still points consistently along the reversed travel");
++}
++
++#[test]
++fn filled_teeth_paint_the_triangle_interior_on_either_side() {
++    let stroke = Stroke { brush: brush(ToothSide::Alternate), points: vec![StrokePoint::new(10.0, 30.0, 1.0), StrokePoint::new(230.0, 30.0, 1.0)] };
++    let mut hollow = Surface::new(PixelFormat::RGBA8);
++    apply_stroke(&mut hollow, &stroke, None, false);
++    let filled_brush = BrushSettings { teeth: Teeth { filled: true, ..stroke.brush.teeth }, ..stroke.brush.clone() };
++    let mut solid = Surface::new(PixelFormat::RGBA8);
++    apply_stroke(&mut solid, &Stroke { brush: filled_brush.clone(), ..stroke.clone() }, None, false);
++
++    assert!(alpha(&hollow, 16, 25) < 0.1, "the hollow tooth stays clear inside");
++    assert!(alpha(&solid, 16, 25) > 0.5, "the solid tooth fills the point that was hollow");
++    assert!(alpha(&solid, 58, 35) > 0.5, "the next solid tooth fills below the baseline");
++    let hollow_ink = count(&hollow, 8..232, 14..46);
++    let solid_ink = count(&solid, 8..232, 14..46);
++    assert!(solid_ink > hollow_ink + 40, "solid teeth cover more of the triangle interiors ({solid_ink} vs {hollow_ink})");
++    assert!(alpha(&solid, 30, 30) > 0.1, "the thin baseline stays continuous between filled teeth");
++
++    for side in [ToothSide::Left, ToothSide::Right] {
++        let mut one = Surface::new(PixelFormat::RGBA8);
++        let brush = BrushSettings { teeth: Teeth { side, ..filled_brush.teeth }, ..filled_brush.clone() };
++        apply_stroke(&mut one, &Stroke { brush, ..stroke.clone() }, None, false);
++        let (above, below) = (count(&one, 8..232, 14..28), count(&one, 8..232, 33..46));
++        assert_eq!(side == ToothSide::Left, above > below, "filled one-sided teeth stay on their requested side");
++    }
++}
+diff --git a/crates/ui-egui/src/file_dialog/filters.rs b/crates/ui-egui/src/file_dialog/filters.rs
+index 11901054228548b12989c64171bb597f40f6ac7d..85fd2ea56712f07a50015b5c815b27f8b235fa47 100644
+--- a/crates/ui-egui/src/file_dialog/filters.rs
++++ b/crates/ui-egui/src/file_dialog/filters.rs
+@@ -7,14 +7,101 @@ use craft::host::PickRequest;
+ use photocraft_color::{ColorMode, SampleType};
+ 
+ /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, PDFs, flat images,
+-/// EPS, and Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
++/// EPS, and Photoshop brushes (.abr), brush enhancement packs (.pcbrushpack), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
+ /// keyboard shortcut sets (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+ pub(super) const OPEN_EXTS: &[&str] = &[
+-    "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
+-    "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
+-    "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
+-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
+-    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
++    "pcraft",
++    "pdn",
++    "ora",
++    "xcf",
++    "xcfgz",
++    "gz",
++    "kra",
++    "krz",
++    "psd",
++    "psb",
++    "psdt",
++    "png",
++    "jpg",
++    "jpeg",
++    "tif",
++    "tiff",
++    "tx",
++    "webp",
++    "gif",
++    "bmp",
++    "dib",
++    "tga",
++    "ico",
++    "qoi",
++    "exr",
++    "hdr",
++    "pbm",
++    "pgm",
++    "ppm",
++    "pnm",
++    "pam",
++    "pfm",
++    "pcx",
++    "dds",
++    "xpm",
++    "fits",
++    "fit",
++    "fts",
++    "dpx",
++    "cin",
++    "dcm",
++    "dicom",
++    "dc3",
++    "iff",
++    "lbm",
++    "ilbm",
++    "heic",
++    "heif",
++    "hif",
++    "dng",
++    "cr2",
++    "cr3",
++    "nef",
++    "nrw",
++    "arw",
++    "pef",
++    "orf",
++    "rw2",
++    "raf",
++    "abr",
++    "grd",
++    "asl",
++    "svg",
++    "svgz",
++    "aco",
++    "act",
++    "ase",
++    "kys",
++    "af",
++    "afdesign",
++    "afphoto",
++    "afpub",
++    "raw",
++    "eps",
++    "apng",
++    "jpe",
++    "jfif",
++    "icb",
++    "vda",
++    "vst",
++    "sr2",
++    "3fr",
++    "fff",
++    "pat",
++    "pcbrushpack",
++    "jp2",
++    "j2k",
++    "j2c",
++    "jpf",
++    "jpx",
++    "jls",
++    "pdf",
+ ];
+ const SVG_EXTS: &[&str] = &["svg", "svgz"];
+ 
+@@ -63,7 +150,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
+     ("TX Texture", &["tx"]),
+     ("WebP", &["webp"]),
+     ("XPM", &["xpm"]),
+-    ("Brushes", &["abr"]),
++    ("Brushes", &["abr", "pcbrushpack"]),
+     ("Gradients", &["grd"]),
+     ("Styles", &["asl"]),
+     ("Patterns", &["pat"]),
+diff --git a/crates/ui-egui/src/panels/brush_preview.rs b/crates/ui-egui/src/panels/brush_preview.rs
+index 24a78af61da39021353baee55fc5feb95299efea..33fec8573dfa669806a842096d9019b9b01a6ee2 100644
+--- a/crates/ui-egui/src/panels/brush_preview.rs
++++ b/crates/ui-egui/src/panels/brush_preview.rs
+@@ -46,7 +46,7 @@ pub fn preview_sig(b: &BrushSettings) -> u64 {
+         &(b.size, b.hardness, b.spacing, b.spacing_enabled, b.opacity, b.flow, b.pressure_size, b.pressure_opacity, b.erase, b.mode, b.angle, b.roundness),
+     );
+     js(&mut h, &(b.flip_x, b.flip_y, b.aliased, b.noise, b.wet_edges, b.build_up, b.build_up_rate, b.protect_texture, b.seed));
+-    js(&mut h, &(&b.shape_dynamics, &b.scattering, &b.color_dynamics, &b.transfer, &b.pose, &b.smoothing));
++    js(&mut h, &(&b.shape_dynamics, &b.scattering, &b.color_dynamics, &b.transfer, &b.pose, &b.smoothing, &b.dash, &b.teeth));
+     tip_shape_sig(&mut h, &b.tip);
+     let d = &b.dual_brush;
+     js(&mut h, &(d.enabled, d.mode, d.size, d.hardness, d.roundness, d.angle, d.spacing, d.scatter, d.both_axes, d.count, d.flip));
+@@ -245,6 +245,8 @@ mod tests {
+         let base = preview_sig(&BrushSettings::default());
+         assert_eq!(base, preview_sig(&BrushSettings { color: [1.0, 0.0, 0.0, 1.0], ..Default::default() }));
+         assert_ne!(base, preview_sig(&BrushSettings { texture: paint::Texture { enabled: true, ..Default::default() }, ..Default::default() }));
++        assert_ne!(base, preview_sig(&BrushSettings { dash: paint::Dash { enabled: true, ..Default::default() }, ..Default::default() }));
++        assert_ne!(base, preview_sig(&BrushSettings { teeth: paint::Teeth { enabled: true, ..Default::default() }, ..Default::default() }));
+     }
+ 
+     /// #9916: with Spacing off the preview runs from overlapping dabs (slow) to separate ones
+diff --git a/crates/ui-egui/src/preset_files_ui.rs b/crates/ui-egui/src/preset_files_ui.rs
+index 46c55684f035493ccb2bf4021088d9b3d8808730..383f50ae2b584ebf5202b009f8ddad4bea82f391 100644
+--- a/crates/ui-egui/src/preset_files_ui.rs
++++ b/crates/ui-egui/src/preset_files_ui.rs
+@@ -17,7 +17,7 @@ use crate::panel_docking::show_panel;
+ /// the Swatches panel through [`crate::swatches_ui::import_bytes`]).
+ /// `.psp` is Photoshop's live `Keyboard Shortcuts.psp` (the same XML as a `.kys`); other `.psp`
+ /// settings files are refused with a clear message.
+-pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp"];
++pub const PRESET_EXTS: &[&str] = &["abr", "pcbrushpack", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp"];
+ 
+ fn ext(name: &str) -> String {
+     std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+@@ -34,7 +34,7 @@ pub const BRUSH_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "ps
+ /// Brushes panel / brush preset picker › Import Brushes…: an `.abr` joins the brush library as a
+ /// group (as File › Open does), an image file becomes a new brush preset with that image as its tip.
+ pub fn import_brushes(app: &mut PhotocraftApp) -> Result<Value, String> {
+-    let exts: Vec<&str> = std::iter::once("abr").chain(BRUSH_IMAGE_EXTS.iter().copied()).collect();
++    let exts: Vec<&str> = ["abr", "pcbrushpack"].into_iter().chain(BRUSH_IMAGE_EXTS.iter().copied()).collect();
+     app.pick_file_bytes_filtered(&exts, |app, name, bytes| match open(app, &name, &bytes) {
+         Some(r) => r.map(|()| Value::Null),
+         None => import_brush_image(app, &name, &bytes),
+@@ -84,10 +84,17 @@ fn source(name: &str, bytes: &[u8]) -> Value {
+     json!({"data": photocraft_engine::paint::tile::b64_encode(bytes)})
+ }
+ 
++/// A brush pack's declared group name, falling back to its file name when absent or invalid.
++fn brush_pack_group(bytes: &[u8]) -> Option<String> {
++    serde_json::from_slice::<Value>(bytes).ok()?.get("name")?.as_str().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string)
++}
++
+ /// Import a preset file; `None` when `name` isn't one.
+ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<(), String>> {
+-    let (cmd, what) = match ext(name).as_str() {
++    let kind = ext(name);
++    let (cmd, what) = match kind.as_str() {
+         "abr" => ("brush.presets.importAbr", "brushes"),
++        "pcbrushpack" => ("brush.presets.importPack", "brushes"),
+         "grd" => ("gradient.presets.importGrd", "gradients"),
+         "asl" => ("style.presets.importAsl", "styles"),
+         "pat" => ("pattern.import", "patterns"),
+@@ -101,6 +108,9 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
+         .map(|s| s.to_string_lossy().trim().to_string())
+         .filter(|s| !s.is_empty())
+         .unwrap_or_else(|| tl!("Imported").into());
++    if kind == "pcbrushpack" {
++        stem = brush_pack_group(bytes).unwrap_or(stem);
++    }
+     // A brush import cuts the group name to this many bytes, so the clash check must too.
+     // A library made before that cut can hold a group under the full name: keep the full name
+     // then, so the question still opens and Replace drops that group (the engine stores the cut).
+@@ -311,4 +321,16 @@ mod tests {
+         assert_eq!((tip.width, tip.height), (3, 8));
+         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
+     }
++
++    #[test]
++    fn a_brush_pack_is_offered_as_a_brush_import() {
++        assert!(is_preset_file("Dashed Brushes.pcbrushpack"));
++        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
++        let pack = include_bytes!("../../../examples/brush-packs/dashed-brushes.pcbrushpack");
++        open(&mut app, "Dashed Brushes.pcbrushpack", pack).unwrap().unwrap();
++        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Dashed Round"));
++        assert!(app.session.tools.presets.iter().any(|p| p.group == "Dashed Brushes" && p.name == "Dashed Round"));
++        assert!(app.session.tools.brush.dash.enabled, "the imported pack's first brush is ready to draw");
++        assert!(is_shown(&app, "brushes"), "the Brushes tab shows the imported pack");
++    }
+ }
+diff --git a/docs/brush-packs.md b/docs/brush-packs.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..220203bf332a75959337881977366313a59f83ac
+--- /dev/null
++++ b/docs/brush-packs.md
+@@ -0,0 +1,155 @@
++# Brush enhancement packs
++
++A PhotoCraft brush enhancement pack is a **declarative JSON file** (`.pcbrushpack`) that adds
++brush presets to the Brushes panel. A pack is data, not native code: it does not run WebAssembly,
++does not need a compiler, and stays installed as part of the brush preset library when PhotoCraft
++is updated. This is separate from the sandboxed filter plug-ins in [plugins.md](plugins.md).
++
++The bundled examples cover dashed and toothed lines: a dashed brush emits ordinary PhotoCraft dabs
++only in the painted runs, and a toothed brush adds either outlined or solid triangular ticks along the line.
++Drawing one stroke gives the styled line directly, with the brush's normal colour, opacity, blend
++mode, erasing, undo, selection and automation behaviour. There is no selection to make or path
++command to run after the stroke.
++
++![Three horizontal single-stroke samples on white: a thick dashed line, a thin line with alternating hollow triangular teeth, and the same line with every tooth pointing downward](images/brush-packs-preview.png)
++
++From top to bottom: **Dashed Round**, **Alternating Toothed Line** and **One-sided Toothed Line**,
++each drawn as one stroke from the bundled packs.
++
++## Install the example
++
++1. Open the **Brushes** panel and choose **Import Brushes…** (File › Open and drag-and-drop also
++   recognise brush packs).
++2. Pick [`examples/brush-packs/dashed-brushes.pcbrushpack`](../examples/brush-packs/dashed-brushes.pcbrushpack).
++3. The pack arrives as the group **Dashed Brushes** and its first preset, **Dashed Round**, becomes
++   the current brush. Pick any of its presets like any other brush and draw.
++
++The sample pack contains four computed-tip presets: **Dashed Round**, **Fine Dashed**, **Round
++Dots** and **Long Dashes**. Importing a pack again creates a free group name (for example
++`Dashed Brushes (2)`). Choosing **Replace** replaces only the non-built-in presets in that group.
++Imported presets can be renamed, moved, edited, saved to the preset store and deleted through the
++existing Brushes-panel actions. They do not rely on the original pack file remaining on disk.
++
++From automation or the CLI:
++
++```json
++{"id":"brush.presets.importPack","params":{"path":"examples/brush-packs/dashed-brushes.pcbrushpack","select":true}}
++{"id":"tools.setBrush","params":{"preset":"Dashed Round"}}
++{"id":"paint.stroke","params":{"points":[[40,80],[360,80]]}}
++```
++
++`brush.presets.importPack` also takes `data` (the file bytes as base64) instead of `path`, an
++explicit `group`, and `replace`. It returns `{group, imported, count, version, name, author,
++description}`.
++
++For the two triangular-tooth line types shown in the reference, import
++[`examples/brush-packs/toothed-lines.pcbrushpack`](../examples/brush-packs/toothed-lines.pcbrushpack)
++the same way. It adds the group **Toothed Lines** with:
++
++- **Alternating Toothed Line** — a thin continuous baseline with outlined triangular teeth
++  alternating on its two sides.
++- **One-sided Toothed Line** — the same baseline and teeth, all pointing to the right of the
++  direction of travel (below the line when drawing from left to right).
++- **Alternating Filled Toothed Line** — the same alternating layout with solid triangles.
++- **One-sided Filled Toothed Line** — the same one-sided layout with solid triangles.
++
++## Pack format (version 1)
++
++```json
++{
++  "format": "photocraft-brush-pack",
++  "version": 1,
++  "name": "Dashed Brushes",
++  "author": "Your name",
++  "description": "What the pack contains.",
++  "brushes": [
++    {
++      "name": "Dashed Round",
++      "brush": {
++        "size": 24,
++        "hardness": 1.0,
++        "spacing": 0.05,
++        "dash": {"enabled": true, "length": 2.0, "gap": 1.0, "offset": 0.0}
++      },
++      "captures": {"size": true, "toolSettings": true, "color": false}
++    }
++  ]
++}
++```
++
++- `format` must be `"photocraft-brush-pack"`; `version` must be `1`.
++- `name` is also the default preset group. `author` and `description` are optional metadata.
++- `brushes` has 1–128 entries. Each needs a unique-to-the-pack, non-empty `name` and a `brush`.
++- `brush` is a partial [`BrushSettings`](../crates/paint/src/brush.rs) object: omitted settings take
++  their normal defaults. It accepts the same tip, dynamics, texture, colour-dynamics, smoothing and
++  other settings as `tools.setBrush`, including a sampled `tip` if needed.
++- `captures` is optional and follows the New Brush Preset dialog: `size` lets picking the preset
++  set the brush diameter, `toolSettings` brings Mode/Opacity/Flow/pen-pressure buttons, and `color`
++  brings the preset's colour. Their defaults are `true`, `true`, `false`.
++
++A pack is limited to 64 MiB. It is parsed and validated before the brush library changes: malformed
++JSON, an unsupported version, a wrong field type, too many brushes, or out-of-range brush settings
++leave the library untouched. Like imported Photoshop brushes, packs are library data outside
++document History.
++
++## Dashed runs
++
++`dash` is part of a brush and serialises with every preset:
++
++```json
++"dash": {"enabled": true, "length": 2.0, "gap": 1.0, "offset": 0.0}
++```
++
++| Field | Meaning |
++|---|---|
++| `enabled` | `false` (the default) draws the ordinary solid brush. |
++| `length` | Visible length of each painted run, in diameters of the brush's nominal tip. Must be at least `1` for a dashed brush; `1` makes a single round dot per run. |
++| `gap` | Visible clear gap between runs, in tip diameters. `0` joins successive runs into a continuous line. |
++| `offset` | Pattern shift along the stroke, in tip diameters. `0` starts a painted run at the first stroke point. |
++
++Lengths scale with the brush's Size, so one preset keeps its proportions at every size. The run
++length includes the round tip's caps: the renderer keeps dab centres a radius inside each end.
++Use dense spacing (the examples use `0.05`) for even painted runs; making Spacing larger than the
++diameter's overlap turns a run into a chain of separate dots without changing the run intervals.
++The pattern follows distance along the smoothed path (through corners as well as straight lines),
++continues across live-preview input chunks, and is evaluated independently for every stroke.
++A single click still paints the first dash.
++
++For direct automation without a pack, the same settings are available as a normal brush patch:
++
++```json
++{"id":"tools.setBrush","params":{"size":24,"hardness":1.0,"spacing":0.05,"dash":{"enabled":true,"length":2.0,"gap":1.0,"offset":0.0}}}
++```
++
++`paint.stroke` also accepts the same `dash` object inside its `brush` patch, and imported presets
++appear in `brush.presets.list` with `full: true`.
++
++## Toothed lines
++
++`teeth` is another optional part of a brush and serialises with its preset:
++
++```json
++"teeth": {"enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "filled": false, "side": "alternate", "offset": 4.0}
++```
++
++| Field | Meaning |
++|---|---|
++| `enabled` | `false` (the default) draws an ordinary brush line. |
++| `interval` | Along-path distance between neighboring tooth centers, in nominal tip diameters. It must be at least `width` and no more than `64`. |
++| `height` | Distance from the baseline center to the triangle's apex, in tip diameters (`0.25`–`32`). |
++| `width` | Triangle base width along the baseline, in tip diameters (`0.25`–`32`). |
++| `filled` | `true` paints the triangle interior solid; `false` (the default) leaves it hollow and draws only the two sloping outlines. |
++| `side` | `"alternate"` alternates left and right of the direction of travel, starting on the left; `"left"` and `"right"` keep every tooth on that side. Drawing rightward puts left-side teeth above the line and right-side teeth below it. |
++| `offset` | Distance of the first tooth center from the stroke start, in tip diameters (within ±`64`). |
++
++The ordinary brush stroke supplies the continuous baseline. Each hollow tooth is outlined by
++walking the same brush tip along its two sloping sides; with `filled: true` the same tip lays
++overlapping dabs across the narrowing rows of the triangle instead. The baseline and teeth use
++the stroke's width, colour, opacity and blend mode. Increase Size to scale the whole style. The
++bundled presets use a thin 1.5 px hard round tip with dense spacing (`0.1`) and Smoothing off for
++an even reference-style line. Complex scattered or textured dynamics apply to the generated tooth
++dabs too; keep them off for clean drafting lines.
++
++The helpers are ordinary brush data, so they work through `tools.setBrush`, `paint.stroke`'s
++`brush` patch, saved presets and brush packs. If a brush enables both `dash` and `teeth`, teeth
++are placed only when their centers fall in a painted dash run.
+diff --git a/docs/contributing.md b/docs/contributing.md
+index 4444b3a9f92095aa8010c98edc031d29c50e65ea..0462ad074caf80c1339ec630a20d964cf9920ca4 100644
+--- a/docs/contributing.md
++++ b/docs/contributing.md
+@@ -34,6 +34,7 @@
+ |---|---|
+ | `docs/architecture.md` | Crate map, dependency layers, the engine/UI seam, document model |
+ | `docs/development.md` | Build, test, run, drive the app programmatically, debug tricks |
++| `docs/brush-packs.md` | Declarative brush enhancement packs and the dashed-brush format |
+ | `docs/contributing.md` | Rules: clean-room, tests, layering, style, commits; the "add a command" checklist |
+ | `docs/control-protocol.md` | JSON control channel: how agents drive and screenshot the running app |
+ | `docs/ui-design.md` | Design tokens, themes, widgets, and how to match Photoshop's look |
+diff --git a/docs/images/brush-packs-preview.png b/docs/images/brush-packs-preview.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..7658ca34b8cf785ab0873da86437c3c381dccbdf
+GIT binary patch
+literal 9461
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/docs/plugins.md b/docs/plugins.md
+index bb2859cef8f8d1517e3f2c3cee968e6aeef47d5c..a37ded6ed5698b314451d61f56607a30d589ce2c 100644
+--- a/docs/plugins.md
++++ b/docs/plugins.md
+@@ -4,6 +4,9 @@ PhotoCraft does not host native Photoshop plug-ins (`.8BF`, CEP, UXP): that need
+ arbitrary machine code and cannot work in the browser build. Instead, plug-ins are **WebAssembly
+ modules** run in a sandbox. One `.wasm` file works on macOS, Windows, Linux and the web.
+ 
++Brush presets (including dashed brushes) use the separate declarative
++[brush enhancement pack](brush-packs.md) format; they do not run plugin code.
++
+ This page is the contract for plug-in authors and the reference for the host
+ (`crates/plugins`, the `plugin.*` commands in `crates/engine/src/plugin_cmds.rs`).
+ 
+diff --git a/examples/brush-packs/dashed-brushes.pcbrushpack b/examples/brush-packs/dashed-brushes.pcbrushpack
+new file mode 100644
+index 0000000000000000000000000000000000000000..63f760356519bb982a259b35074ea0c66491fedd
+--- /dev/null
++++ b/examples/brush-packs/dashed-brushes.pcbrushpack
+@@ -0,0 +1,53 @@
++{
++  "format": "photocraft-brush-pack",
++  "version": 1,
++  "name": "Dashed Brushes",
++  "author": "PhotoCraft contributors",
++  "description": "Round dashed, dotted, and long-dash presets that draw dashed lines directly from a stroke.",
++  "brushes": [
++    {
++      "name": "Dashed Round",
++      "brush": {
++        "size": 24,
++        "hardness": 1.0,
++        "spacing": 0.05,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "dash": { "enabled": true, "length": 2.0, "gap": 1.0, "offset": 0.0 }
++      }
++    },
++    {
++      "name": "Fine Dashed",
++      "brush": {
++        "size": 8,
++        "hardness": 1.0,
++        "spacing": 0.05,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "dash": { "enabled": true, "length": 2.5, "gap": 1.25, "offset": 0.0 }
++      }
++    },
++    {
++      "name": "Round Dots",
++      "brush": {
++        "size": 12,
++        "hardness": 1.0,
++        "spacing": 0.05,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "dash": { "enabled": true, "length": 1.0, "gap": 1.0, "offset": 0.0 }
++      }
++    },
++    {
++      "name": "Long Dashes",
++      "brush": {
++        "size": 18,
++        "hardness": 1.0,
++        "spacing": 0.05,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "dash": { "enabled": true, "length": 3.5, "gap": 1.25, "offset": 0.0 }
++      }
++    }
++  ]
++}
+diff --git a/examples/brush-packs/toothed-lines.pcbrushpack b/examples/brush-packs/toothed-lines.pcbrushpack
+new file mode 100644
+index 0000000000000000000000000000000000000000..707b1b7cd4cef0ab17471fc88b6f0220df2dcf69
+--- /dev/null
++++ b/examples/brush-packs/toothed-lines.pcbrushpack
+@@ -0,0 +1,53 @@
++{
++  "format": "photocraft-brush-pack",
++  "version": 1,
++  "name": "Toothed Lines",
++  "author": "PhotoCraft contributors",
++  "description": "Thin continuous lines with outlined triangular teeth, alternating sides or pointing to one side.",
++  "brushes": [
++    {
++      "name": "Alternating Toothed Line",
++      "brush": {
++        "size": 1.5,
++        "hardness": 1.0,
++        "spacing": 0.1,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "side": "alternate", "offset": 4.0 }
++      }
++    },
++    {
++      "name": "One-sided Toothed Line",
++      "brush": {
++        "size": 1.5,
++        "hardness": 1.0,
++        "spacing": 0.1,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "side": "right", "offset": 4.0 }
++      }
++    },
++    {
++      "name": "Alternating Filled Toothed Line",
++      "brush": {
++        "size": 1.5,
++        "hardness": 1.0,
++        "spacing": 0.1,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "filled": true, "side": "alternate", "offset": 4.0 }
++      }
++    },
++    {
++      "name": "One-sided Filled Toothed Line",
++      "brush": {
++        "size": 1.5,
++        "hardness": 1.0,
++        "spacing": 0.1,
++        "spacingEnabled": true,
++        "smoothing": { "enabled": false },
++        "teeth": { "enabled": true, "interval": 28.0, "height": 6.5, "width": 4.5, "filled": true, "side": "right", "offset": 4.0 }
++      }
++    }
++  ]
++}
